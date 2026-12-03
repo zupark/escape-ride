@@ -160,6 +160,7 @@ class _EscapeState extends State<Escape> {
   String? error, spokenKey;
   int simIdx = 1;
   List<Line> lines = []; // map within ~900 m, refreshed on each replan
+  final seen = <int, double>{}; // node -> time last ridden
   StreamSubscription<Position>? sub;
   final timers = <Timer>[];
 
@@ -232,7 +233,9 @@ class _EscapeState extends State<Escape> {
     if (chase == null || la == null) return;
     node = g.nearest(la!, lo!, g.isBikeNode);
     if (node == null) return;
-    plan = chase!.plan(node!, elapsed, widget.store.speed);
+    seen[node!] = elapsed;
+    seen.removeWhere((_, t) => elapsed - t > 120); // only the last 2 min
+    plan = chase!.plan(node!, elapsed, widget.store.speed, heading: heading, keep: plan?.path.last, seen: seen.keys.toSet());
     lines = [
       for (final a in g.adj.keys)
         if ((g.lat[a]! - la!).abs() < 0.008 && (g.lon[a]! - lo!).abs() < 0.01)

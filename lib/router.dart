@@ -28,15 +28,19 @@ class Chase {
   double gapAt(int n, double elapsed) => (carEff[n] ?? double.infinity) - elapsed;
 
   /// Best route from [from]. [speed] is rider m/s per difficulty class.
-  Plan plan(int from, double elapsed, List<double> speed) {
+  /// [heading] penalizes starting with a U-turn; [keep] is the current target, kept unless another is clearly better;
+  /// [seen] are nodes ridden recently: routes back over them are penalized so the rider doesn't ping-pong.
+  Plan plan(int from, double elapsed, List<double> speed, {double? heading, int? keep, Set<int> seen = const {}}) {
     final prev = <int, int>{};
     final t = g.dijkstra([from], (e) => e.bike ? e.len / speed[e.diff] : null,
         blocked: g.noBike, limit: _horizon, prev: prev);
-    final minM = <int, double>{from: double.infinity}, diff = <int, int>{from: 0}, turns = <int, int>{from: 0};
+    final minM = <int, double>{from: double.infinity}, diff = <int, int>{from: 0}, turns = <int, int>{from: 0}, first = <int, int>{}, back = <int, bool>{from: false};
     final order = t.keys.toList()..sort((a, b) => t[a]!.compareTo(t[b]!));
     final scored = <(double, int, int)>[]; // (score, maxDiff, node)
     for (final n in order.skip(1)) {
       final p = prev[n]!;
+      first[n] = p == from ? n : first[p]!;
+      back[n] = back[p]! || seen.contains(n);
       final margin = gapAt(n, elapsed + t[n]!);
       minM[n] = min(minM[p]!, margin);
       diff[n] = max(diff[p]!, g.adj[p]!.firstWhere((e) => e.to == n && e.bike).diff);
@@ -45,18 +49,24 @@ class Chase {
       turns[n] = turns[p]! + (sharp ? 1 : 0);
       if (t[n]! < 20) continue; // skip trivial nearby targets
       final deg = g.bikeDegree(n);
+      final uTurn = heading != null && turn(heading, _b(from, first[n]!)).abs() > 135;
       final score = margin +
           min(minM[n]!, 0) + // caught along the way
           10 * min(turns[n]!, 6) +
           (deg >= 3 ? 15 * (deg - 2) : 0) + // many exits: driver can't guess where you come out
-          (deg == 1 ? -120 : 0); // dead end
+          (deg == 1 ? -120 : 0) + // dead end
+          (uTurn ? -40 : 0) +
+          (back[n]! ? -60 : 0);
       scored.add((score, diff[n]!, n));
     }
     if (scored.isEmpty) return Plan([from], gapAt(from, elapsed));
     final best = scored.map((s) => s.$1).reduce(max);
     // Within 20% of the best, take the easiest trail.
-    final pick = scored.where((s) => s.$1 >= best - 0.2 * best.abs()).reduce(
+    var pick = scored.where((s) => s.$1 >= best - 0.2 * best.abs()).reduce(
         (a, b) => a.$2 != b.$2 ? (a.$2 < b.$2 ? a : b) : (a.$1 >= b.$1 ? a : b));
+    // Stick with the current target unless another is clearly better, so cues don't flip-flop.
+    final kept = scored.where((s) => s.$3 == keep);
+    if (kept.isNotEmpty && kept.first.$1 >= best - 20) pick = kept.first;
     final path = [pick.$3];
     while (path.last != from) {
       path.add(prev[path.last]!);

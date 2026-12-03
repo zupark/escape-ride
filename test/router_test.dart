@@ -69,4 +69,24 @@ void main() {
     expect(c.turnNode, 4);
     expect(cue(g, [4, 101], g.lat[4]!, g.lon[4]!, 90).text, 'Left now');
   });
+
+  test('replanning does not ping-pong back and forth', () {
+    final ch = Chase(g, 2);
+    var at = 3, keep = -1, h = 90.0;
+    final seen = <int>{}, seq = <int>[];
+    for (var step = 0; step < 40; step++) {
+      seen.add(at);
+      seq.add(at);
+      final p = ch.plan(at, step * 3.0, [8.94, 8.94, 8.94], heading: h, keep: keep, seen: seen);
+      if (p.path.length < 2) break;
+      keep = p.path.last;
+      h = bearing(g.lat[at]!, g.lon[at]!, g.lat[p.path[1]]!, g.lon[p.path[1]]!);
+      at = p.path[1];
+    }
+    // A -> B -> A -> B ... while there is somewhere else to go is the bug. (After ~20 steps this tiny town
+    // leaves only a small car-free pocket boxed in by roads, where circling is the least-bad option.)
+    final early = seq.take(20).toList();
+    final reversals = [for (var i = 2; i < early.length; i++) if (early[i] == early[i - 2]) i].length;
+    expect(reversals, lessThanOrEqualTo(1), reason: seq.join(' '));
+  });
 }
