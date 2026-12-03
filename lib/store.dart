@@ -12,6 +12,7 @@ class Store {
   final g = Graph();
   List<List<num>> areas = []; // [lat, lon, radiusM, fileIndex]
   List<double> speed = [8.94, 8.94, 8.94]; // m/s per difficulty class, starts at 20 mph
+  bool apple = false; // look: Night Dash (default) or Apple
   Store._(this.dir);
 
   static Future<Store> load() async {
@@ -21,6 +22,7 @@ class Store {
       final j = jsonDecode(await f.readAsString());
       s.areas = (j['areas'] as List).map((a) => (a as List).cast<num>()).toList();
       s.speed = (j['speed'] as List).map((v) => (v as num).toDouble()).toList();
+      s.apple = j['look'] == 'apple';
       for (final a in s.areas) {
         s.g.addOverpass(jsonDecode(await File('${s.dir.path}/area_${a[3]}.json').readAsString()));
       }
@@ -28,7 +30,7 @@ class Store {
     return s;
   }
 
-  Future<void> save() => File('${dir.path}/settings.json').writeAsString(jsonEncode({'areas': areas, 'speed': speed}));
+  Future<void> save() => File('${dir.path}/settings.json').writeAsString(jsonEncode({'areas': areas, 'speed': speed, 'look': apple ? 'apple' : 'dash'}));
 
   /// Download all highways within [radius] m. Only the area is sent: no account, no rider ID.
   Future<void> download(double lat, double lon, double radius) async {

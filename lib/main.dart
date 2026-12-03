@@ -1,16 +1,17 @@
 import 'dart:async';
-import 'dart:math';
 import 'package:flutter/services.dart';
 import 'package:flutter_tts/flutter_tts.dart';
 import 'package:geolocator/geolocator.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:wakelock_plus/wakelock_plus.dart';
 import 'graph.dart';
+import 'looks.dart';
 import 'router.dart';
 import 'store.dart';
 
-// shortcut: plain dark theme; visual style (user-customizable) comes after v1.
-void main() => runApp(MaterialApp(title: 'Escape Ride', theme: ThemeData.dark(), home: const Boot()));
+void main() => runApp(MaterialApp(
+    title: 'Escape Ride', debugShowCheckedModeBanner: false,
+    theme: ThemeData(brightness: Brightness.dark, fontFamily: 'Inter'), home: const Boot()));
 
 Future<Position?> here() async {
   var p = await Geolocator.checkPermission();
@@ -97,40 +98,41 @@ class Home extends StatefulWidget {
 class _HomeState extends State<Home> {
   bool sim = false;
 
+  Future<void> changeArea() async {
+    final s = widget.store;
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (c) => AlertDialog(
+        title: const Text('Change area?'),
+        content: const Text('This deletes the saved map. You\'ll download a new one next.'),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(c, false), child: const Text('Cancel')),
+          TextButton(onPressed: () => Navigator.pop(c, true), child: const Text('Delete map')),
+        ],
+      ),
+    );
+    if (ok != true) return;
+    await s.reset();
+    final fresh = await Store.load();
+    if (mounted) Navigator.pushReplacement(context, MaterialPageRoute(builder: (_) => Setup(fresh)));
+  }
+
   @override
   Widget build(BuildContext context) {
     final s = widget.store;
-    go(Widget w) => Navigator.push(context, MaterialPageRoute(builder: (_) => w));
-    return Scaffold(
-      body: SafeArea(
-        child: Padding(
-          padding: const EdgeInsets.all(20),
-          child: Column(children: [
-            Expanded(
-              child: Center(
-                child: AspectRatio(
-                  aspectRatio: 1,
-                  child: ElevatedButton(
-                    style: ElevatedButton.styleFrom(shape: const CircleBorder(), backgroundColor: Colors.red, foregroundColor: Colors.white),
-                    onPressed: () => go(Escape(s, sim: sim)),
-                    child: const Text('ESCAPE', style: TextStyle(fontSize: 48, fontWeight: FontWeight.w900)),
-                  ),
-                ),
-              ),
-            ),
-            SwitchListTile(title: const Text('Simulate (fake ride, no GPS)'), value: sim, onChanged: (v) => setState(() => sim = v)),
-            OutlinedButton.icon(onPressed: () => go(Exits(s)), icon: const Icon(Icons.alt_route), label: const Text('Know your exits')),
-            TextButton(
-              onPressed: () async {
-                await s.reset();
-                final fresh = await Store.load();
-                if (context.mounted) Navigator.pushReplacement(context, MaterialPageRoute(builder: (_) => Setup(fresh)));
-              },
-              child: const Text('Change area'),
-            ),
-          ]),
-        ),
-      ),
+    go(Widget w) => Navigator.push(context, MaterialPageRoute(builder: (_) => w)).then((_) => setState(() {}));
+    return homeView(
+      s.apple,
+      sim: sim,
+      area: s.areas.isEmpty ? '' : '${(s.areas.first[2] / 1000).round()} km',
+      onEscape: () => go(Escape(s, sim: sim)),
+      onExits: () => go(Exits(s)),
+      onSim: () => setState(() => sim = !sim),
+      onLook: () => setState(() {
+        s.apple = !s.apple;
+        s.save();
+      }),
+      onArea: changeArea,
     );
   }
 }
@@ -157,6 +159,7 @@ class _EscapeState extends State<Escape> {
   bool loading = false;
   String? error, spokenKey;
   int simIdx = 1;
+  List<Line> lines = []; // map within ~900 m, refreshed on each replan
   StreamSubscription<Position>? sub;
   final timers = <Timer>[];
 
@@ -230,6 +233,12 @@ class _EscapeState extends State<Escape> {
     node = g.nearest(la!, lo!, g.isBikeNode);
     if (node == null) return;
     plan = chase!.plan(node!, elapsed, widget.store.speed);
+    lines = [
+      for (final a in g.adj.keys)
+        if ((g.lat[a]! - la!).abs() < 0.008 && (g.lon[a]! - lo!).abs() < 0.01)
+          for (final e in g.adj[a]!)
+            if (e.to > a) (g.lat[a]!, g.lon[a]!, g.lat[e.to]!, g.lon[e.to]!, e.car),
+    ];
     simIdx = 1;
     updateCue();
   }
@@ -237,7 +246,7 @@ class _EscapeState extends State<Escape> {
   void updateCue() {
     if (plan == null || !mounted) return;
     final n = cue(g, plan!.path, la!, lo!, heading);
-    final key = '${n.turnNode}-${n.text.endsWith('now')}';
+    final key = '${n.turnNode}-${n.meters == null}';
     if (key != spokenKey) {
       spokenKey = key;
       tts.speak(n.text);
@@ -266,8 +275,8 @@ class _EscapeState extends State<Escape> {
   }
 
   void end() {
-    final (m, t) = (miles, clock.elapsed);
-    Navigator.pushReplacement(context, MaterialPageRoute(builder: (_) => Ended(m, t)));
+    final (m, t, a) = (miles, clock.elapsed, widget.store.apple);
+    Navigator.pushReplacement(context, MaterialPageRoute(builder: (_) => Ended(m, t, apple: a)));
   }
 
   @override
@@ -284,72 +293,38 @@ class _EscapeState extends State<Escape> {
 
   @override
   Widget build(BuildContext context) {
+    final apple = widget.store.apple;
     final gap = node == null || chase == null ? null : chase!.gapAt(node!, elapsed);
     final gpsWeak = !widget.sim && DateTime.now().difference(lastFix).inSeconds > 5;
-    return Scaffold(
-      backgroundColor: Colors.black,
-      body: SafeArea(
-        child: Column(children: [
-          if (error != null) _banner(error!, Colors.red),
-          if (gpsWeak) _banner('GPS weak – keep following the last route', Colors.orange),
-          if (loading) _banner('Map loading…', Colors.blueGrey),
-          if (widget.sim) _banner('SIMULATION', Colors.purple),
-          Expanded(
-            child: Column(mainAxisAlignment: MainAxisAlignment.center, children: [
-              Transform.rotate(angle: (c?.arrow ?? 0) * pi / 180, child: const Icon(Icons.arrow_upward, size: 260, color: Colors.white)),
-              Text(c?.text ?? 'Finding a route…', textAlign: TextAlign.center, style: const TextStyle(fontSize: 40, fontWeight: FontWeight.bold)),
-              if (gap != null && gap >= clearGap) _banner('CLEAR', Colors.green),
-            ]),
-          ),
-          Row(mainAxisAlignment: MainAxisAlignment.spaceEvenly, children: [
-            _stat('Car gap', gap == null ? '–' : gap.isInfinite ? '∞' : gap < 0 ? 'CLOSE' : _mmss(Duration(seconds: gap.round()))),
-            _stat('Distance', '${miles.toStringAsFixed(2)} mi'),
-            _stat('Time', _mmss(clock.elapsed)),
-          ]),
-          Padding(
-            padding: const EdgeInsets.all(16),
-            child: SizedBox(
-              width: double.infinity,
-              height: 64,
-              child: FilledButton(onPressed: end, child: const Text('End ride', style: TextStyle(fontSize: 24))),
-            ),
-          ),
-        ]),
-      ),
+    final route = [for (final n in plan?.path.skip(1) ?? const <int>[]) (g.lat[n]!, g.lon[n]!)];
+    return escapeView(
+      apple,
+      map: la == null ? const SizedBox() : CustomPaint(painter: EscapeMap(lines, route, la!, lo!, heading, apple)),
+      cue: c,
+      gap: gap,
+      miles: miles,
+      time: clock.elapsed,
+      gpsOk: !gpsWeak,
+      alerts: [
+        if (error != null) (error!, apple ? aRed : dRed),
+        if (gpsWeak) ('GPS weak – keep following the line', Colors.orange),
+        if (loading) ('Map loading…', apple ? aBlue : dDim),
+        if (widget.sim) ('Simulation', const Color(0xFFBF5AF2)),
+        if (gap != null && gap >= clearGap) ('Clear', apple ? aGreen : dGreen),
+      ],
+      onEnd: end,
     );
   }
 }
-
-Widget _banner(String t, Color c) => Container(
-    width: double.infinity, color: c, padding: const EdgeInsets.all(10),
-    child: Text(t, textAlign: TextAlign.center, style: const TextStyle(fontSize: 20, fontWeight: FontWeight.bold)));
-
-Widget _stat(String label, String v) => Column(children: [
-      Text(label, style: const TextStyle(color: Colors.white70)),
-      Text(v, style: const TextStyle(fontSize: 28, fontWeight: FontWeight.bold)),
-    ]);
-
-String _mmss(Duration d) => '${d.inMinutes}:${(d.inSeconds % 60).toString().padLeft(2, '0')}';
 
 // ---------- Ride ended ----------
 class Ended extends StatelessWidget {
   final double miles;
   final Duration time;
-  const Ended(this.miles, this.time, {super.key});
+  final bool apple;
+  const Ended(this.miles, this.time, {required this.apple, super.key});
   @override
-  Widget build(BuildContext context) => Scaffold(
-        body: Center(
-          child: Column(mainAxisSize: MainAxisSize.min, children: [
-            const Text('Ride ended', style: TextStyle(fontSize: 32)),
-            const SizedBox(height: 20),
-            _stat('Distance', '${miles.toStringAsFixed(2)} mi'),
-            const SizedBox(height: 12),
-            _stat('Time', _mmss(time)),
-            const SizedBox(height: 30),
-            FilledButton(onPressed: () => Navigator.pop(context), child: const Text('Home')),
-          ]),
-        ),
-      );
+  Widget build(BuildContext context) => endedView(apple, miles, time, () => Navigator.pop(context));
 }
 
 // ---------- Know your exits ----------
@@ -361,7 +336,7 @@ class Exits extends StatefulWidget {
 }
 
 class _ExitsState extends State<Exits> {
-  _ExitsPainter? painter;
+  ExitsMap? painter;
 
   @override
   void initState() {
@@ -372,66 +347,10 @@ class _ExitsState extends State<Exits> {
       final (cla, clo) = p != null ? (p.latitude, p.longitude) : (a[0].toDouble(), a[1].toDouble());
       // Seconds a driver needs on foot from the nearest road a car can use.
       final foot = g.dijkstra(g.adj.keys.where(g.isCarNode), (e) => e.car ? 0 : e.len / footSpeed);
-      if (mounted) setState(() => painter = _ExitsPainter(g, foot, cla, clo));
+      if (mounted) setState(() => painter = ExitsMap(g, foot, cla, clo, widget.store.apple));
     }();
   }
 
   @override
-  Widget build(BuildContext context) => Scaffold(
-        appBar: AppBar(title: const Text('Know your exits')),
-        body: painter == null
-            ? const Center(child: Text('Working out car-free paths…'))
-            : Column(children: [
-                const Padding(
-                  padding: EdgeInsets.all(8),
-                  child: Text('Car-free paths: orange = near a road, green = far from any road a car can use. White dots = junctions with several exits.'),
-                ),
-                Expanded(
-                  child: InteractiveViewer(
-                    constrained: false, minScale: 0.1, maxScale: 20, boundaryMargin: const EdgeInsets.all(500),
-                    child: CustomPaint(size: const Size(_ExitsPainter.px, _ExitsPainter.px), painter: painter),
-                  ),
-                ),
-              ]),
-      );
-}
-
-class _ExitsPainter extends CustomPainter {
-  static const px = 2000.0, span = 10000.0; // 10 km across
-  final roads = Path(), dots = Path(), paths = List.generate(5, (_) => Path());
-
-  _ExitsPainter(Graph g, Map<int, double> foot, double cla, double clo) {
-    const s = px / span;
-    final k = 111320 * cos(cla * pi / 180);
-    Offset xy(int n) => Offset((g.lon[n]! - clo) * k * s + px / 2, px / 2 - (g.lat[n]! - cla) * 111320 * s);
-    bool inView(Offset o) => o.dx >= 0 && o.dx <= px && o.dy >= 0 && o.dy <= px;
-    for (final a in g.adj.keys) {
-      final pa = xy(a);
-      if (!inView(pa)) continue; // shortcut: only draws 10 km around you; scroll-to-load if people want more
-      for (final e in g.adj[a]!) {
-        if (e.to < a) continue; // each edge once
-        final pb = xy(e.to);
-        if (e.car) {
-          roads..moveTo(pa.dx, pa.dy)..lineTo(pb.dx, pb.dy);
-        } else {
-          final v = min(foot[a] ?? 999, foot[e.to] ?? 999);
-          paths[(v / 30).clamp(0, 4).floor()]..moveTo(pa.dx, pa.dy)..lineTo(pb.dx, pb.dy);
-        }
-      }
-      if (g.bikeDegree(a) >= 3 && g.adj[a]!.any((e) => !e.car)) dots.addOval(Rect.fromCircle(center: pa, radius: 2));
-    }
-  }
-
-  @override
-  void paint(Canvas canvas, Size size) {
-    canvas.drawPath(roads, Paint()..color = Colors.grey.shade700..style = PaintingStyle.stroke..strokeWidth = 0.8);
-    for (var i = 0; i < 5; i++) {
-      canvas.drawPath(paths[i], Paint()..color = Color.lerp(Colors.orange, Colors.greenAccent, i / 4)!..style = PaintingStyle.stroke..strokeWidth = 2);
-    }
-    canvas.drawPath(dots, Paint()..color = Colors.white);
-    canvas.drawCircle(const Offset(px / 2, px / 2), 6, Paint()..color = Colors.lightBlueAccent);
-  }
-
-  @override
-  bool shouldRepaint(_) => false;
+  Widget build(BuildContext context) => exitsView(widget.store.apple, painter, () => Navigator.pop(context));
 }

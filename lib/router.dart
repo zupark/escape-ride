@@ -79,35 +79,26 @@ int? carStartNode(Graph g, double la, double lo, double? heading) {
 }
 
 class Cue {
-  final String text; // spoken and shown
-  final double arrow; // degrees relative to rider heading
+  final String word; // Left, Right, Sharp left, Sharp right, U-turn, Straight, Keep going
+  final int? meters; // null = now / no turn ahead
   final int? turnNode;
-  Cue(this.text, this.arrow, this.turnNode);
+  Cue(this.word, this.meters, this.turnNode);
+  String get text => meters != null ? '$word in $meters m' : (turnNode != null ? '$word now' : word); // spoken and shown
 }
 
 /// Next instruction along [path] for a rider at (la, lo) heading [heading].
 Cue cue(Graph g, List<int> path, double la, double lo, double heading) {
-  if (path.length < 2) return Cue('Keep going', 0, null);
+  if (path.length < 2) return Cue('Keep going', null, null);
   double b(int i) => bearing(g.lat[path[i]]!, g.lon[path[i]]!, g.lat[path[i + 1]]!, g.lon[path[i + 1]]!);
-  // Arrow points at the path ~25 m ahead.
-  var ahead = path.last, run = 0.0;
-  for (var i = 0; i + 1 < path.length; i++) {
-    run += g.adj[path[i]]!.firstWhere((e) => e.to == path[i + 1]).len;
-    if (run >= 25) {
-      ahead = path[i + 1];
-      break;
-    }
-  }
-  final arrow = turn(heading, bearing(la, lo, g.lat[ahead]!, g.lon[ahead]!));
   final first = turn(heading, b(0));
-  if (first.abs() > 35) return Cue('${_word(first)} now', arrow, path[0]);
+  if (first.abs() > 35) return Cue(_word(first), null, path[0]);
   var d = dist(la, lo, g.lat[path[1]]!, g.lon[path[1]]!);
   for (var i = 1; i + 1 < path.length; i++) {
     final a = turn(b(i - 1), b(i));
-    if (a.abs() > 35) return Cue(d < 30 ? '${_word(a)} now' : '${_word(a)} in ${(d / 10).round() * 10} m', arrow, path[i]);
+    if (a.abs() > 35) return Cue(_word(a), d < 30 ? null : (d / 10).round() * 10, path[i]);
     d += g.adj[path[i]]!.firstWhere((e) => e.to == path[i + 1]).len;
   }
-  return Cue('Straight', arrow, null);
+  return Cue('Straight', null, null);
 }
 
 String _word(double a) => a.abs() > 150 ? 'U-turn' : a.abs() > 110 ? (a < 0 ? 'Sharp left' : 'Sharp right') : (a < 0 ? 'Left' : 'Right');
