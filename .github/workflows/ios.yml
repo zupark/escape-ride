@@ -1,0 +1,15 @@
+# Builds an unsigned .ipa on GitHub's Mac, so no Mac is needed. Sign + install it with Sideloadly.
+name: iOS build
+on: [workflow_dispatch, push]
+jobs:
+  build:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: subosito/flutter-action@v2
+        with: { channel: stable }
+      - run: flutter test
+      - run: flutter build ios --release --no-codesign
+      - run: mkdir Payload && cp -r build/ios/iphoneos/Runner.app Payload/ && zip -qr EscapeRide.ipa Payload
+      - uses: actions/upload-artifact@v4
+        with: { name: EscapeRide-ipa, path: EscapeRide.ipa }
