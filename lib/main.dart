@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'package:flutter/services.dart';
+import 'package:flutter_compass/flutter_compass.dart';
 import 'package:flutter_tts/flutter_tts.dart';
 import 'package:geolocator/geolocator.dart';
 import 'package:material_ui/material_ui.dart';
@@ -154,7 +155,8 @@ class _EscapeState extends State<Escape> {
   Cue? c;
   int? node;
   double? la, lo;
-  double heading = 0, miles = 0;
+  double heading = 0, miles = 0, lastSpeed = 0;
+  StreamSubscription<CompassEvent>? compass;
   DateTime lastFix = DateTime.now(), lastLoadTry = DateTime(2000);
   bool loading = false;
   String? error, spokenKey;
@@ -207,11 +209,19 @@ class _EscapeState extends State<Escape> {
           showBackgroundLocationIndicator: true,
         ),
       ).listen((p) => onPos(p.latitude, p.longitude, p.speed > 2 && p.heading >= 0 ? p.heading : null, p.speed));
+      // GPS only knows your direction once you're moving (~2 m/s); below that, turn the map with the compass.
+      compass = FlutterCompass.events?.listen((e) {
+        final h = e.heading;
+        if (h == null || lastSpeed > 2 || !mounted) return;
+        final hh = (h + 360) % 360;
+        if (turn(heading, hh).abs() > 2) setState(() => heading = hh);
+      });
     }
   }
 
   void onPos(double nla, double nlo, double? hd, double v) {
     miles += dist(la!, lo!, nla, nlo) / 1609.34;
+    lastSpeed = v;
     la = nla;
     lo = nlo;
     lastFix = DateTime.now();
@@ -288,6 +298,7 @@ class _EscapeState extends State<Escape> {
       t.cancel();
     }
     sub?.cancel();
+    compass?.cancel();
     tts.stop();
     WakelockPlus.disable();
     widget.store.save();
