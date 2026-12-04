@@ -5,6 +5,8 @@ name: US map tiles
 on:
   schedule: [{cron: '17 6 * * 1'}]
   workflow_dispatch:
+    inputs:
+      regions: {description: 'JSON list of regions to rebuild, e.g. ["us-south"] (empty = all)', default: ''}
   push:
     paths: [tools/tiler.py, .github/workflows/tiles.yml]
 
@@ -20,7 +22,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        region: [us-northeast, us-midwest, us-south, us-west, us-pacific]
+        region: ${{ fromJSON(inputs.regions || '["us-northeast","us-midwest","us-south","us-west","us-pacific"]') }}
     env:
       GH_TOKEN: ${{ github.token }}
       R: ${{ matrix.region }}
