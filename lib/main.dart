@@ -84,6 +84,8 @@ class _SetupState extends State<Setup> {
           FilledButton(onPressed: busy ? null : download, child: const Text('Download map')),
           const SizedBox(height: 12),
           Text(status),
+          const SizedBox(height: 24),
+          const Text('Map data © OpenStreetMap contributors', style: TextStyle(fontSize: 12, color: Colors.grey)),
         ]),
       );
 }

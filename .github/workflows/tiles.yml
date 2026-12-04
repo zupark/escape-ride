@@ -1,0 +1,54 @@
+# Weekly US street + trail tiles from OpenStreetMap (Geofabrik extracts), published to the "tiles" release.
+# The app range-downloads only the tiles around the rider (format: tools/tiler.py).
+name: US map tiles
+
+on:
+  schedule: [{cron: '17 6 * * 1'}]
+  workflow_dispatch:
+  push:
+    paths: [tools/tiler.py, .github/workflows/tiles.yml]
+
+permissions:
+  contents: write
+
+concurrency: {group: tiles, cancel-in-progress: false}
+
+jobs:
+  region:
+    runs-on: ubuntu-latest
+    timeout-minutes: 330
+    strategy:
+      fail-fast: false
+      matrix:
+        region: [us-northeast, us-midwest, us-south, us-west, us-pacific]
+    env:
+      GH_TOKEN: ${{ github.token }}
+      R: ${{ matrix.region }}
+      TILES_VERSION: r${{ github.run_number }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: {python-version: '3.12'}
+      - name: Free disk space
+        run: sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL && df -h /
+      - name: Tools
+        run: |
+          sudo apt-get update -q && sudo apt-get install -yq osmium-tool
+          pip install osmium
+          python3 tools/test_tiler.py
+      - name: Download and keep only roads and paths
+        run: |
+          mkdir -p work
+          curl -fsSL --retry 3 -o work/region.osm.pbf "https://download.geofabrik.de/north-america/$R-latest.osm.pbf"
+          osmium tags-filter work/region.osm.pbf w/highway -o work/hw.osm.pbf
+          rm work/region.osm.pbf && ls -la work && df -h /
+      - name: Build tiles
+        run: python3 tools/tiler.py work/hw.osm.pbf "$R" work/out && ls -la work/out
+      - name: Publish
+        run: |
+          gh release view tiles >/dev/null 2>&1 || gh release create tiles --title "Map tiles" \
+            --notes "US street and trail tiles for Escape Ride. Map data © OpenStreetMap contributors, ODbL." || true
+          gh release upload tiles work/out/*.bin --clobber
+          gh release upload tiles "work/out/$R.json" --clobber  # after the parts, so the app never sees a missing part
+          gh release view tiles --json assets -q '.assets[].name' | grep "^$R-" | grep -v "^$R-$TILES_VERSION\." \
+            | xargs -r -I{} gh release delete-asset tiles {} -y

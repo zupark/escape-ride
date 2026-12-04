@@ -1,12 +1,18 @@
 // Saved area, map downloads (Overpass) and learned rider speeds. Everything stays on the phone.
 import 'dart:convert';
 import 'dart:io';
+import 'dart:math';
 import 'package:http/http.dart' as http;
 import 'package:path_provider/path_provider.dart';
 import 'graph.dart';
 
 // shortcut: shared free servers that are often busy; move to own tile server before others use the app
 const _servers = ['https://overpass-api.de/api/interpreter', 'https://overpass.kumi.systems/api/interpreter'];
+
+// US tiles rebuilt weekly by .github/workflows/tiles.yml; format in tools/tiler.py.
+const _tiles = 'https://github.com/zupark/escape-ride/releases/download/tiles/';
+const _regions = ['us-northeast', 'us-midwest', 'us-south', 'us-west', 'us-pacific'];
+const _ua = {'User-Agent': 'EscapeRide/0.1 (+https://github.com/zupark/escape-ride)'};
 
 class Store {
   final Directory dir;
@@ -36,13 +42,86 @@ class Store {
   /// Download all highways within [radius] m. Only the area is sent: no account, no rider ID.
   Future<void> download(double lat, double lon, double radius) async {
     final q = '[out:json][timeout:180];way["highway"](around:${radius.round()},$lat,$lon);(._;>;);out body qt;';
-    final body = await fetchOverpass(q);
+    String? body;
+    try {
+      body = await fetchTiles(lat, lon, radius);
+    } on Exception {
+      body = null; // tiles unreachable or mid-update: Overpass still works
+    }
+    body ??= await fetchOverpass(q);
     final json = jsonDecode(body) as Map<String, dynamic>;
     final idx = areas.isEmpty ? 0 : areas.map((a) => a[3]).reduce((a, b) => a > b ? a : b) + 1;
     await File('${dir.path}/area_$idx.json').writeAsString(body);
     g.addOverpass(json);
     areas.add([lat, lon, radius, idx]);
     await save();
+  }
+
+  static final _meta = <String, Map<String, dynamic>>{}, _index = <String, Map<String, dynamic>>{};
+
+  /// Roads and paths around a point from the prebuilt US tiles, as Overpass-style JSON. Null outside the US.
+  static Future<String?> fetchTiles(double lat, double lon, double radius) async {
+    final dLat = radius / 111320, dLon = radius / (111320 * cos(lat * pi / 180));
+    final keys = [
+      for (var a = ((lat - dLat) / .1).floor(); a <= ((lat + dLat) / .1).floor(); a++)
+        for (var b = ((lon - dLon) / .1).floor(); b <= ((lon + dLon) / .1).floor(); b++) '${a}_$b'
+    ];
+    final nodes = <int, Map<String, dynamic>>{}, ways = <int, Map<String, dynamic>>{};
+    var covered = false;
+    final c = http.Client();
+    try {
+      for (final r in _regions) {
+        final m = _meta[r] ??= jsonDecode((await c.get(Uri.parse('$_tiles$r.json'), headers: _ua).timeout(const Duration(seconds: 30))).body);
+        final bb = (m['bbox'] as List).cast<num>();
+        if (lat + dLat < bb[0] || lat - dLat > bb[2] || lon + dLon < bb[1] || lon - dLon > bb[3]) continue;
+        final parts = (m['parts'] as List).cast<String>(), idxLen = m['indexLength'] as int;
+        final idx = _index['$r-${m['version']}'] ??= _unzip(await _range(c, '$_tiles${parts[0]}', 0, idxLen));
+        final hits = [for (final k in keys) if (idx[k] != null) (idx[k] as List).cast<int>()];
+        covered |= hits.isNotEmpty;
+        // Regions share border tiles; ways are complete in both, so de-duplicating by ID merges them.
+        for (final t in await Future.wait(hits.map((e) => _range(c, '$_tiles${parts[e[0]]}', e[1] + (e[0] == 0 ? idxLen : 0), e[2])))) {
+          _decode(_unzip(t), nodes, ways);
+        }
+      }
+    } finally {
+      c.close();
+    }
+    return covered ? jsonEncode({'elements': [...nodes.values, ...ways.values]}) : null;
+  }
+
+  static Map<String, dynamic> _unzip(List<int> b) => jsonDecode(utf8.decode(gzip.decode(b)));
+
+  /// Byte range of a release file. GitHub redirects to a signed URL; follow it by hand so Range survives.
+  static Future<List<int>> _range(http.Client c, String url, int start, int len) async {
+    for (var hop = 0; hop < 5; hop++) {
+      final req = http.Request('GET', Uri.parse(url))
+        ..followRedirects = false
+        ..headers.addAll({..._ua, 'Range': 'bytes=$start-${start + len - 1}'});
+      final r = await http.Response.fromStream(await c.send(req)).timeout(const Duration(seconds: 60));
+      if (r.statusCode == 206 && r.bodyBytes.length == len) return r.bodyBytes;
+      final to = r.headers['location'];
+      if (r.statusCode ~/ 100 != 3 || to == null) throw HttpException('tile server said ${r.statusCode}');
+      url = Uri.parse(url).resolve(to).toString();
+    }
+    throw const HttpException('too many redirects');
+  }
+
+  /// Tile record [wayId, tags, nodeIdDeltas, latDeltas, lonDeltas (micro-degrees), [[nodeIndex, barrier]]].
+  static void _decode(Map<String, dynamic> t, Map<int, Map<String, dynamic>> nodes, Map<int, Map<String, dynamic>> ways) {
+    for (final w in t['w'] as List) {
+      if (ways.containsKey(w[0])) continue;
+      final bars = {for (final b in w[5] as List) b[0] as int: b[1]};
+      final ids = <int>[];
+      var id = 0, la = 0, lo = 0;
+      for (var i = 0; i < (w[2] as List).length; i++) {
+        id += w[2][i] as int;
+        la += w[3][i] as int;
+        lo += w[4][i] as int;
+        ids.add(id);
+        nodes[id] ??= {'type': 'node', 'id': id, 'lat': la / 1e6, 'lon': lo / 1e6, if (bars[i] != null) 'tags': {'barrier': bars[i]}};
+      }
+      ways[w[0] as int] = {'type': 'way', 'id': w[0], 'nodes': ids, 'tags': w[1]};
+    }
   }
 
   /// Busy servers answer 502/504/429, or 200 with an error "remark" and no data: retry, alternating servers.
