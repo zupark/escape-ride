@@ -85,7 +85,7 @@ class _SetupState extends State<Setup> {
           const SizedBox(height: 12),
           Text(status),
           const SizedBox(height: 24),
-          const Text('Map data © OpenStreetMap contributors', style: TextStyle(fontSize: 12, color: Colors.grey)),
+          const Text('Map data © OpenStreetMap contributors · Terrain: USGS', style: TextStyle(fontSize: 12, color: Colors.grey)),
         ]),
       );
 }
@@ -133,6 +133,11 @@ class _HomeState extends State<Home> {
       onSim: () => setState(() => sim = !sim),
       onLook: () => setState(() {
         s.apple = !s.apple;
+        s.save();
+      }),
+      terrain: s.terrain,
+      onTerrain: () => setState(() {
+        s.terrain = !s.terrain;
         s.save();
       }),
       onArea: changeArea,
@@ -315,7 +320,7 @@ class _EscapeState extends State<Escape> {
     final route = [for (final n in plan?.path.skip(1) ?? const <int>[]) (g.lat[n]!, g.lon[n]!)];
     return escapeView(
       apple,
-      map: la == null ? const SizedBox() : CustomPaint(painter: EscapeMap(lines, route, la!, lo!, heading, apple)),
+      map: la == null ? const SizedBox() : CustomPaint(painter: EscapeMap(lines, route, la!, lo!, heading, apple, widget.store.terrain ? widget.store.relief : null)),
       cue: c,
       gap: gap,
       miles: miles,
@@ -363,7 +368,7 @@ class _ExitsState extends State<Exits> {
       final (cla, clo) = p != null ? (p.latitude, p.longitude) : (a[0].toDouble(), a[1].toDouble());
       // Seconds a driver needs on foot from the nearest road a car can use.
       final foot = g.dijkstra(g.adj.keys.where(g.isCarNode), (e) => e.car ? 0 : e.len / footSpeed);
-      if (mounted) setState(() => painter = ExitsMap(g, foot, cla, clo, widget.store.apple));
+      if (mounted) setState(() => painter = ExitsMap(g, foot, cla, clo, widget.store.apple, widget.store.terrain ? widget.store.relief : null));
     }();
   }
 

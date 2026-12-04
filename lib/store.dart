@@ -5,6 +5,7 @@ import 'dart:math';
 import 'package:http/http.dart' as http;
 import 'package:path_provider/path_provider.dart';
 import 'graph.dart';
+import 'terrain.dart';
 
 // shortcut: shared free servers that are often busy; move to own tile server before others use the app
 const _servers = ['https://overpass-api.de/api/interpreter', 'https://overpass.kumi.systems/api/interpreter'];
@@ -20,6 +21,8 @@ class Store {
   List<List<num>> areas = []; // [lat, lon, radiusM, fileIndex]
   List<double> speed = [8.94, 8.94, 8.94]; // m/s per difficulty class, starts at 20 mph
   bool apple = false; // look: Night Dash (default) or Apple
+  bool terrain = false; // optional shaded-relief layer; off by default because it fetches map images online
+  late final relief = Terrain(Directory('${dir.path}/terrain'));
   Store._(this.dir);
 
   static Future<Store> load() async {
@@ -30,6 +33,7 @@ class Store {
       s.areas = (j['areas'] as List).map((a) => (a as List).cast<num>()).toList();
       s.speed = (j['speed'] as List).map((v) => (v as num).toDouble()).toList();
       s.apple = j['look'] == 'apple';
+      s.terrain = j['terrain'] == true;
       for (final a in s.areas) {
         s.g.addOverpass(jsonDecode(await File('${s.dir.path}/area_${a[3]}.json').readAsString()));
       }
@@ -37,7 +41,7 @@ class Store {
     return s;
   }
 
-  Future<void> save() => File('${dir.path}/settings.json').writeAsString(jsonEncode({'areas': areas, 'speed': speed, 'look': apple ? 'apple' : 'dash'}));
+  Future<void> save() => File('${dir.path}/settings.json').writeAsString(jsonEncode({'areas': areas, 'speed': speed, 'look': apple ? 'apple' : 'dash', 'terrain': terrain}));
 
   /// Download all highways within [radius] m. Only the area is sent: no account, no rider ID.
   Future<void> download(double lat, double lon, double radius) async {

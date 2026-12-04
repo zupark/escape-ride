@@ -4,6 +4,7 @@ import 'dart:math';
 import 'package:material_ui/material_ui.dart';
 import 'graph.dart';
 import 'router.dart';
+import 'terrain.dart';
 
 // ---------- palettes ----------
 const aBlue = Color(0xFF0A84FF), aGreen = Color(0xFF30D158), aRed = Color(0xFFFF453A), aOrange = Color(0xFFFF9F0A);
@@ -37,14 +38,23 @@ class EscapeMap extends CustomPainter {
   final List<(double, double)> route;
   final double la, lo, heading;
   final bool apple;
-  EscapeMap(this.lines, this.route, this.la, this.lo, this.heading, this.apple);
+  final Terrain? relief; // null = terrain off
+  EscapeMap(this.lines, this.route, this.la, this.lo, this.heading, this.apple, [this.relief]) : super(repaint: relief);
 
   static const scale = 0.5; // px per meter: ~1 km of map on screen
 
   @override
   void paint(Canvas c, Size s) {
     c.drawRect(Offset.zero & s, Paint()..color = apple ? aMap : dBg);
-    if (!apple) {
+    final me = Offset(s.width / 2, s.height * 0.72);
+    final k = 111320 * cos(la * pi / 180), h = heading * pi / 180, ch = cos(h), sh = sin(h);
+    Offset xy(double a, double b) {
+      final dx = (b - lo) * k, dy = (a - la) * 111320;
+      return me + Offset(dx * ch - dy * sh, -(dx * sh + dy * ch)) * scale;
+    }
+
+    relief?.paint(c, la, lo, me.distance / scale + 100, 15, xy, 0.55);
+    if (!apple && relief == null) {
       final gp = Paint()..color = const Color(0xFF0E1013);
       for (var x = 0.0; x < s.width; x += 24) {
         c.drawLine(Offset(x, 0), Offset(x, s.height), gp);
@@ -53,13 +63,6 @@ class EscapeMap extends CustomPainter {
         c.drawLine(Offset(0, y), Offset(s.width, y), gp);
       }
     }
-    final me = Offset(s.width / 2, s.height * 0.72);
-    final k = 111320 * cos(la * pi / 180), h = heading * pi / 180, ch = cos(h), sh = sin(h);
-    Offset xy(double a, double b) {
-      final dx = (b - lo) * k, dy = (a - la) * 111320;
-      return me + Offset(dx * ch - dy * sh, -(dx * sh + dy * ch)) * scale;
-    }
-
     Paint st(Color col, double w) =>
         Paint()..color = col..style = PaintingStyle.stroke..strokeWidth = w..strokeCap = StrokeCap.round..strokeJoin = StrokeJoin.round;
     final roads = Path(), paths = Path();
@@ -170,7 +173,7 @@ class Gauge extends CustomPainter {
 // ---------- Home ----------
 Widget homeView(bool apple,
     {required VoidCallback onEscape, required VoidCallback onExits, required VoidCallback onArea, required VoidCallback onLook,
-    required VoidCallback onSim, required bool sim, required String area}) {
+    required VoidCallback onSim, required bool sim, required String area, required bool terrain, required VoidCallback onTerrain}) {
   if (apple) {
     Widget icon(IconData i, Color c) => Container(
         width: 30, height: 30, decoration: BoxDecoration(color: c, borderRadius: BorderRadius.circular(7)),
@@ -197,12 +200,12 @@ Widget homeView(bool apple,
           const SizedBox(width: 6),
           const Icon(Icons.chevron_right_rounded, color: Color(0xFF5A5A5E), size: 24),
         ]);
-    final toggle = Container(
-      width: 51, height: 31, padding: const EdgeInsets.all(2),
-      decoration: BoxDecoration(color: sim ? aGreen : const Color(0xFF39393D), borderRadius: BorderRadius.circular(16)),
-      alignment: sim ? Alignment.centerRight : Alignment.centerLeft,
-      child: Container(width: 27, height: 27, decoration: const BoxDecoration(color: Colors.white, shape: BoxShape.circle)),
-    );
+    Widget toggle(bool on) => Container(
+          width: 51, height: 31, padding: const EdgeInsets.all(2),
+          decoration: BoxDecoration(color: on ? aGreen : const Color(0xFF39393D), borderRadius: BorderRadius.circular(16)),
+          alignment: on ? Alignment.centerRight : Alignment.centerLeft,
+          child: Container(width: 27, height: 27, decoration: const BoxDecoration(color: Colors.white, shape: BoxShape.circle)),
+        );
     return Scaffold(
       backgroundColor: Colors.black,
       body: SafeArea(
@@ -236,7 +239,8 @@ Widget homeView(bool apple,
               decoration: BoxDecoration(color: aCell, borderRadius: BorderRadius.circular(12)),
               child: Column(children: [
                 row(Icons.alt_route_rounded, aGreen, 'Know your exits', chev(), onExits),
-                row(Icons.play_circle_fill_rounded, const Color(0xFFBF5AF2), 'Simulate ride', toggle, onSim),
+                row(Icons.play_circle_fill_rounded, const Color(0xFFBF5AF2), 'Simulate ride', toggle(sim), onSim),
+                row(Icons.terrain_rounded, const Color(0xFFA2845E), 'Terrain', toggle(terrain), onTerrain),
                 row(Icons.palette_rounded, aOrange, 'Look', chev('Apple'), onLook),
                 row(Icons.map_rounded, aBlue, 'Change area', chev(area), onArea, last: true),
               ]),
@@ -285,7 +289,9 @@ Widget homeView(bool apple,
             child: Column(children: [
               Row(children: [btn('EXITS MAP', dAmber, onExits), const SizedBox(width: 12), btn(sim ? 'SIM  ON' : 'SIM  OFF', sim ? dGreen : dDim, onSim)]),
               const SizedBox(height: 12),
-              Row(children: [btn('LOOK: DASH', dDim, onLook), const SizedBox(width: 12), btn('NEW AREA', dDim, onArea)]),
+              Row(children: [btn('LOOK: DASH', dDim, onLook), const SizedBox(width: 12), btn(terrain ? 'TERRAIN ON' : 'TERRAIN OFF', terrain ? dGreen : dDim, onTerrain)]),
+              const SizedBox(height: 12),
+              Row(children: [btn('NEW AREA', dDim, onArea)]),
             ]),
           ),
           const SizedBox(height: 20),
@@ -498,9 +504,11 @@ Widget endedView(bool apple, double miles, Duration time, VoidCallback onHome) {
 class ExitsMap extends CustomPainter {
   static const px = 2000.0, span = 10000.0; // 10 km across
   final bool apple;
+  final double cla, clo;
+  final Terrain? relief;
   final roads = Path(), dots = Path(), paths = List.generate(5, (_) => Path());
 
-  ExitsMap(Graph g, Map<int, double> foot, double cla, double clo, this.apple) {
+  ExitsMap(Graph g, Map<int, double> foot, this.cla, this.clo, this.apple, [this.relief]) : super(repaint: relief) {
     const s = px / span;
     final k = 111320 * cos(cla * pi / 180);
     Offset xy(int n) => Offset((g.lon[n]! - clo) * k * s + px / 2, px / 2 - (g.lat[n]! - cla) * 111320 * s);
@@ -525,6 +533,10 @@ class ExitsMap extends CustomPainter {
   @override
   void paint(Canvas canvas, Size size) {
     canvas.drawRect(Offset.zero & size, Paint()..color = apple ? aMap : dBg);
+    const sc = px / span;
+    final k = 111320 * cos(cla * pi / 180);
+    relief?.paint(canvas, cla, clo, span * 0.72, 13, (a, b) => Offset((b - clo) * k * sc + px / 2, px / 2 - (a - cla) * 111320 * sc),
+        0.55);
     canvas.drawPath(roads, Paint()..color = apple ? const Color(0xFF34373D) : const Color(0xFF24272D)..style = PaintingStyle.stroke..strokeWidth = 1.2);
     final near = apple ? aOrange : dAmber, far = apple ? aGreen : dGreen;
     for (var i = 0; i < 5; i++) {
