@@ -35,7 +35,12 @@ class Store {
   /// Download all highways within [radius] m. Only the area is sent: no account, no rider ID.
   Future<void> download(double lat, double lon, double radius) async {
     final q = '[out:json][timeout:180];way["highway"](around:${radius.round()},$lat,$lon);(._;>;);out body qt;';
-    final r = await http.post(Uri.parse(_overpass), body: {'data': q});
+    // Overpass answers 406 to generic clients (Dart's default User-Agent): name the app.
+    final r = await http.post(Uri.parse(_overpass), body: {'data': q}, headers: {
+      'User-Agent': 'EscapeRide/0.1 (+https://github.com/zupark/escape-ride)',
+      'Referer': 'https://github.com/zupark/escape-ride',
+      'Accept': '*/*',
+    });
     if (r.statusCode != 200) throw HttpException('Map server said ${r.statusCode}');
     final json = jsonDecode(r.body) as Map<String, dynamic>;
     final idx = areas.isEmpty ? 0 : areas.map((a) => a[3]).reduce((a, b) => a > b ? a : b) + 1;
