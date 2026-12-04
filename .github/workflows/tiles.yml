@@ -39,7 +39,7 @@ jobs:
       - name: Download and keep only roads and paths
         run: |
           mkdir -p work
-          curl -fsSL --retry 3 -o work/region.osm.pbf "https://download.geofabrik.de/north-america/$R-latest.osm.pbf"
+          curl -fsSL --retry 6 --retry-delay 30 --retry-all-errors -o work/region.osm.pbf "https://download.geofabrik.de/north-america/$R-latest.osm.pbf"
           osmium tags-filter work/region.osm.pbf w/highway -o work/hw.osm.pbf
           rm work/region.osm.pbf && ls -la work && df -h /
       - name: Build tiles
