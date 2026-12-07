@@ -5,6 +5,7 @@ import 'dart:math';
 import 'package:http/http.dart' as http;
 import 'package:path_provider/path_provider.dart';
 import 'graph.dart';
+import 'ride.dart';
 import 'terrain.dart';
 
 // shortcut: shared free servers that are often busy; move to own tile server before others use the app
@@ -23,7 +24,9 @@ class Store {
   bool apple = false; // look: Night Dash (default) or Apple
   bool terrain = false; // optional shaded-relief layer; off by default because it fetches map images online
   late final relief = Terrain(Directory('${dir.path}/terrain'));
+  RideOpts ride = RideOpts(); // trip planner settings
   Store._(this.dir);
+  Store.at(this.dir); // tests and previews: a store in a given folder
 
   static Future<Store> load() async {
     final s = Store._(await getApplicationDocumentsDirectory());
@@ -34,6 +37,7 @@ class Store {
       s.speed = (j['speed'] as List).map((v) => (v as num).toDouble()).toList();
       s.apple = j['look'] == 'apple';
       s.terrain = j['terrain'] == true;
+      if (j['ride'] != null) s.ride = RideOpts.fromJson(j['ride']);
       for (final a in s.areas) {
         s.g.addOverpass(jsonDecode(await File('${s.dir.path}/area_${a[3]}.json').readAsString()));
       }
@@ -41,7 +45,7 @@ class Store {
     return s;
   }
 
-  Future<void> save() => File('${dir.path}/settings.json').writeAsString(jsonEncode({'areas': areas, 'speed': speed, 'look': apple ? 'apple' : 'dash', 'terrain': terrain}));
+  Future<void> save() => File('${dir.path}/settings.json').writeAsString(jsonEncode({'areas': areas, 'speed': speed, 'look': apple ? 'apple' : 'dash', 'terrain': terrain, 'ride': ride.toJson()}));
 
   /// Download all highways within [radius] m. Only the area is sent: no account, no rider ID.
   Future<void> download(double lat, double lon, double radius) async {
@@ -64,12 +68,19 @@ class Store {
   static final _meta = <String, Map<String, dynamic>>{}, _index = <String, Map<String, dynamic>>{};
 
   /// Roads and paths around a point from the prebuilt US tiles, as Overpass-style JSON. Null outside the US.
-  static Future<String?> fetchTiles(double lat, double lon, double radius) async {
+  static Future<String?> fetchTiles(double lat, double lon, double radius) {
     final dLat = radius / 111320, dLon = radius / (111320 * cos(lat * pi / 180));
-    final keys = [
+    return fetchTileKeys({
       for (var a = ((lat - dLat) / .1).floor(); a <= ((lat + dLat) / .1).floor(); a++)
         for (var b = ((lon - dLon) / .1).floor(); b <= ((lon + dLon) / .1).floor(); b++) '${a}_$b'
-    ];
+    });
+  }
+
+  /// The given 0.1° tiles ("lat10_lon10" keys), merged into Overpass-style JSON. Null when no tile exists.
+  static Future<String?> fetchTileKeys(Set<String> keys) async {
+    final ks = [for (final k in keys) k.split('_').map(int.parse).toList()];
+    final la0 = ks.map((k) => k[0]).reduce(min) / 10, la1 = (ks.map((k) => k[0]).reduce(max) + 1) / 10;
+    final lo0 = ks.map((k) => k[1]).reduce(min) / 10, lo1 = (ks.map((k) => k[1]).reduce(max) + 1) / 10;
     final nodes = <int, Map<String, dynamic>>{}, ways = <int, Map<String, dynamic>>{};
     var covered = false;
     final c = http.Client();
@@ -77,7 +88,7 @@ class Store {
       for (final r in _regions) {
         final m = _meta[r] ??= jsonDecode((await c.get(Uri.parse('$_tiles$r.json'), headers: _ua).timeout(const Duration(seconds: 30))).body);
         final bb = (m['bbox'] as List).cast<num>();
-        if (lat + dLat < bb[0] || lat - dLat > bb[2] || lon + dLon < bb[1] || lon - dLon > bb[3]) continue;
+        if (la1 < bb[0] || la0 > bb[2] || lo1 < bb[1] || lo0 > bb[3]) continue;
         final parts = (m['parts'] as List).cast<String>(), idxLen = m['indexLength'] as int;
         final idx = _index['$r-${m['version']}'] ??= _unzip(await _range(c, '$_tiles${parts[0]}', 0, idxLen));
         final hits = [for (final k in keys) if (idx[k] != null) (idx[k] as List).cast<int>()];
@@ -91,6 +102,45 @@ class Store {
       c.close();
     }
     return covered ? jsonEncode({'elements': [...nodes.values, ...ways.values]}) : null;
+  }
+
+  /// True when (lat, lon) is well inside the saved map.
+  bool covers(double lat, double lon) => areas.any((a) => dist(lat, lon, a[0].toDouble(), a[1].toDouble()) < a[2] - 1000);
+
+  Graph? _trip;
+  String? _tripKey;
+
+  /// Map for a trip: the saved area when both ends are in it (works offline), otherwise a corridor download.
+  Future<Graph> tripGraph(double la1, double lo1, double la2, double lo2) async {
+    if (covers(la1, lo1) && covers(la2, lo2)) return g;
+    final key = [la1, lo1, la2, lo2].map((v) => v.toStringAsFixed(2)).join(',');
+    if (key == _tripKey) return _trip!;
+    final buffer = (dist(la1, lo1, la2, lo2) * 0.2).clamp(3000.0, 8000.0); // room for detours
+    String? body;
+    try {
+      body = await fetchTileKeys(corridorTiles(la1, lo1, la2, lo2, buffer));
+    } on Exception {
+      body = null;
+    }
+    body ??= await fetchOverpass(
+        '[out:json][timeout:180];way["highway"](around:${buffer.round()},$la1,$lo1,$la2,$lo2);(._;>;);out body qt;');
+    _trip = Graph()..addOverpass(jsonDecode(body));
+    _tripKey = key;
+    return _trip!;
+  }
+
+  /// Address / place search (OpenStreetMap Nominatim). Sends only the typed text and a rough area to prefer.
+  static Future<List<(String, double, double)>> search(String q, double la, double lo) async {
+    final u = Uri.https('nominatim.openstreetmap.org', '/search', {
+      'q': q, 'format': 'jsonv2', 'limit': '6', 'countrycodes': 'us',
+      'viewbox': '${(lo - .5).toStringAsFixed(2)},${(la + .5).toStringAsFixed(2)},${(lo + .5).toStringAsFixed(2)},${(la - .5).toStringAsFixed(2)}',
+    });
+    final r = await http.get(u, headers: _ua).timeout(const Duration(seconds: 20));
+    if (r.statusCode != 200) throw HttpException('Search said ${r.statusCode}');
+    return [
+      for (final p in jsonDecode(r.body) as List)
+        (p['display_name'] as String, double.parse(p['lat']), double.parse(p['lon']))
+    ];
   }
 
   static Map<String, dynamic> _unzip(List<int> b) => jsonDecode(utf8.decode(gzip.decode(b)));

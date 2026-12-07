@@ -10,7 +10,7 @@ OSM = '''<?xml version="1.0" encoding="UTF-8"?>
  <node id="3" lat="36.02" lon="-79.06" version="1"/>
  <node id="4" lat="35.95" lon="-79.05" version="1"/>
  <way id="10" version="1"><nd ref="1"/><nd ref="2"/><nd ref="3"/>
-  <tag k="highway" v="path"/><tag k="surface" v="dirt"/><tag k="name" v="dropped"/></way>
+  <tag k="highway" v="path"/><tag k="surface" v="dirt"/><tag k="name" v="Bolin Creek Trail"/><tag k="lit" v="dropped"/></way>
  <way id="11" version="1"><nd ref="1"/><nd ref="4"/><tag k="highway" v="residential"/><tag k="maxspeed" v="25 mph"/></way>
  <way id="12" version="1"><nd ref="1"/><nd ref="4"/><tag k="building" v="yes"/></way>
 </osm>
@@ -27,7 +27,7 @@ with tempfile.TemporaryDirectory() as d:
     ways = {w[0]: w for w in t['w']}
     assert set(ways) == {10, 11}, 'non-highway way 12 must be dropped'
     wid, tags, ids, la, lo, bars = ways[10]
-    assert tags == {'highway': 'path', 'surface': 'dirt'}, 'only routing tags are kept'
+    assert tags == {'highway': 'path', 'surface': 'dirt', 'name': 'Bolin Creek Trail'}, 'only routing tags are kept'
     acc = lambda xs: [sum(xs[:i + 1]) for i in range(len(xs))]
     assert acc(ids) == [1, 2, 3] and acc(la) == [35950000, 35960000, 36020000] and acc(lo) == [-79060000] * 3
     assert bars == [[1, 'bollard']]

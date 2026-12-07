@@ -13,7 +13,9 @@ coordinates as integer micro-degrees, deltas from the previous node of the same 
 import gzip, json, math, os, subprocess, sys, tempfile, time
 import osmium
 
-KEEP = {'highway', 'access', 'bicycle', 'surface', 'mtb:scale', 'incline', 'sac_scale', 'maxspeed', 'area'}
+KEEP = {'highway', 'access', 'bicycle', 'surface', 'mtb:scale', 'incline', 'sac_scale', 'maxspeed', 'area',
+        # ride planning: street names for directions, one-ways, bike lanes
+        'name', 'oneway', 'oneway:bicycle', 'junction', 'cycleway', 'cycleway:both', 'cycleway:left', 'cycleway:right'}
 BARRIERS = {'bollard', 'block', 'cycle_barrier', 'jersey_barrier', 'kissing_gate', 'stile', 'turnstile', 'fence', 'wall'}
 DEG = 0.1
 PART_MAX = 1_800_000_000  # GitHub release assets must stay under 2 GiB

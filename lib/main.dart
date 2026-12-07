@@ -7,6 +7,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:wakelock_plus/wakelock_plus.dart';
 import 'graph.dart';
 import 'looks.dart';
+import 'plan.dart';
 import 'router.dart';
 import 'store.dart';
 
@@ -130,6 +131,7 @@ class _HomeState extends State<Home> {
       area: s.areas.isEmpty ? '' : '${(s.areas.first[2] / 1000).round()} km',
       onEscape: () => go(Escape(s, sim: sim)),
       onExits: () => go(Exits(s)),
+      onPlan: () => go(Planner(s, sim: sim)),
       onSim: () => setState(() => sim = !sim),
       onLook: () => setState(() {
         s.apple = !s.apple;

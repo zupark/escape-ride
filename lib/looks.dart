@@ -173,6 +173,7 @@ class Gauge extends CustomPainter {
 // ---------- Home ----------
 Widget homeView(bool apple,
     {required VoidCallback onEscape, required VoidCallback onExits, required VoidCallback onArea, required VoidCallback onLook,
+    required VoidCallback onPlan,
     required VoidCallback onSim, required bool sim, required String area, required bool terrain, required VoidCallback onTerrain}) {
   if (apple) {
     Widget icon(IconData i, Color c) => Container(
@@ -238,6 +239,7 @@ Widget homeView(bool apple,
             Container(
               decoration: BoxDecoration(color: aCell, borderRadius: BorderRadius.circular(12)),
               child: Column(children: [
+                row(Icons.directions_bike_rounded, aBlue, 'Plan a ride', chev(), onPlan),
                 row(Icons.alt_route_rounded, aGreen, 'Know your exits', chev(), onExits),
                 row(Icons.play_circle_fill_rounded, const Color(0xFFBF5AF2), 'Simulate ride', toggle(sim), onSim),
                 row(Icons.terrain_rounded, const Color(0xFFA2845E), 'Terrain', toggle(terrain), onTerrain),
@@ -291,7 +293,7 @@ Widget homeView(bool apple,
               const SizedBox(height: 12),
               Row(children: [btn('LOOK: DASH', dDim, onLook), const SizedBox(width: 12), btn(terrain ? 'TERRAIN ON' : 'TERRAIN OFF', terrain ? dGreen : dDim, onTerrain)]),
               const SizedBox(height: 12),
-              Row(children: [btn('NEW AREA', dDim, onArea)]),
+              Row(children: [btn('PLAN RIDE', dAmber, onPlan), const SizedBox(width: 12), btn('NEW AREA', dDim, onArea)]),
             ]),
           ),
           const SizedBox(height: 20),
@@ -304,8 +306,11 @@ Widget homeView(bool apple,
 // ---------- Escape ----------
 Widget escapeView(bool apple,
     {required Widget map, required Cue? cue, required double? gap, required double miles, required Duration time,
-    required List<(String, Color)> alerts, required bool gpsOk, required VoidCallback onEnd}) {
+    required List<(String, Color)> alerts, required bool gpsOk, required VoidCallback onEnd,
+    List<(String, String, Color?)>? stats, double? gauge, String follow = 'Follow the blue line'}) {
+  // Escape shows car gap / miles / time; trip navigation passes its own [stats] (first one goes in the gauge) and [gauge] 0..1.
   final gt = gapText(gap), gc = gapColor(apple, gap);
+  final street = cue?.onto;
   if (apple) {
     Widget stat(String v, String l, [Color c = Colors.white]) =>
         Column(children: [Text(v, style: sf(28, FontWeight.w700, c)), Text(l, style: sf(13, FontWeight.w500, aGray))]);
@@ -325,8 +330,8 @@ Widget escapeView(bool apple,
                     child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
                       Text(cue == null ? 'Routing…' : cue.meters != null ? '${cue.meters} m' : turning ? 'Now' : cue.word,
                           style: sf(40, FontWeight.w700)),
-                      Text(cue == null ? 'Finding the best way out' : turning ? cue.word : 'Follow the blue line',
-                          style: sf(19, FontWeight.w500, const Color(0xFFD1D1D6))),
+                      Text(cue == null ? 'Routing…' : turning ? (street != null ? '${cue.word} onto $street' : cue.word) : follow,
+                          maxLines: 2, overflow: TextOverflow.ellipsis, style: sf(19, FontWeight.w500, const Color(0xFFD1D1D6))),
                     ]),
                   ),
                 ]),
@@ -336,9 +341,8 @@ Widget escapeView(bool apple,
               glass(
                 child: Column(children: [
                   Row(mainAxisAlignment: MainAxisAlignment.spaceAround, children: [
-                    stat(gt, 'car gap', gc),
-                    stat(miles.toStringAsFixed(2), 'miles'),
-                    stat(mmss(time), 'time'),
+                    for (final (v, l, c) in stats ?? [(gt, 'car gap', gc), (miles.toStringAsFixed(2), 'miles', null), (mmss(time), 'time', null)])
+                      stat(v, l, c ?? Colors.white),
                   ]),
                   const SizedBox(height: 16),
                   GestureDetector(
@@ -378,10 +382,15 @@ Widget escapeView(bool apple,
             SizedBox(
               width: 140, height: 130,
               child: Stack(alignment: Alignment.center, children: [
-                Positioned.fill(child: CustomPaint(painter: Gauge(gap == null || gap < 0 ? 0 : gap / clearGap))),
+                Positioned.fill(child: CustomPaint(painter: Gauge(gauge ?? (gap == null || gap < 0 ? 0 : gap / clearGap)))),
                 Column(mainAxisAlignment: MainAxisAlignment.center, children: [
-                  Text(gt, style: mono(gt.length > 4 ? 24 : 32, FontWeight.w800, gc)),
-                  Text(gap != null && gap >= clearGap ? 'CLEAR' : 'GAP', style: mono(10, FontWeight.w700, gap != null && gap >= clearGap ? dGreen : dDim)),
+                  if (stats != null) ...[
+                    Text(stats[0].$1, style: mono(stats[0].$1.length > 4 ? 24 : 32, FontWeight.w800, stats[0].$3 ?? Colors.white)),
+                    Text(stats[0].$2.toUpperCase(), style: mono(10, FontWeight.w700, dDim)),
+                  ] else ...[
+                    Text(gt, style: mono(gt.length > 4 ? 24 : 32, FontWeight.w800, gc)),
+                    Text(gap != null && gap >= clearGap ? 'CLEAR' : 'GAP', style: mono(10, FontWeight.w700, gap != null && gap >= clearGap ? dGreen : dDim)),
+                  ],
                 ]),
               ]),
             ),
@@ -391,6 +400,8 @@ Widget escapeView(bool apple,
               Text((cue?.word ?? 'ROUTING').toUpperCase(), style: mono(cue == null || cue.word.length > 6 ? 24 : 34, FontWeight.w800)),
               Text(cue == null ? '' : cue.meters != null ? 'IN ${cue.meters} M' : cue.turnNode != null ? 'NOW' : 'FOLLOW LINE',
                   style: mono(20, FontWeight.w700, dAmber)),
+              if (street != null && cue?.turnNode != null)
+                SizedBox(width: 190, child: Text(street.toUpperCase(), textAlign: TextAlign.end, maxLines: 2, overflow: TextOverflow.ellipsis, style: mono(13, FontWeight.w700, dDim))),
             ]),
           ]),
         ),
@@ -402,7 +413,10 @@ Widget escapeView(bool apple,
         ),
         Padding(
           padding: const EdgeInsets.fromLTRB(18, 12, 18, 0),
-          child: Row(children: [stat('DIST', '${miles.toStringAsFixed(2)} MI'), const SizedBox(width: 12), stat('TIME', mmss(time))]),
+          child: Row(children: [
+            if (stats != null) ...[stat(stats[1].$2.toUpperCase(), stats[1].$1.toUpperCase()), const SizedBox(width: 12), stat(stats[2].$2.toUpperCase(), stats[2].$1.toUpperCase())]
+            else ...[stat('DIST', '${miles.toStringAsFixed(2)} MI'), const SizedBox(width: 12), stat('TIME', mmss(time))],
+          ]),
         ),
         Padding(
           padding: const EdgeInsets.fromLTRB(18, 12, 18, 16),

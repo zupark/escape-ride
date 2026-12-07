@@ -11,8 +11,16 @@ class Edge {
   final bool bike, car;
   final double carSpeed; // m/s, already 1.5x the limit
   final int diff; // 0 paved, 1 gravel/dirt, 2 singletrack
-  Edge(this.to, this.len, this.bike, this.car, this.carSpeed, this.diff);
+  // Ride planning only (escapes ignore these):
+  final int kind; // 0 bike path/greenway, 1 quiet street, 2 collector, 3 main road, 4 sidewalk
+  final bool lane; // painted or separated bike lane on this road
+  final bool legal; // bikes may ride this direction (one-way streets)
+  final String? name;
+  Edge(this.to, this.len, this.bike, this.car, this.carSpeed, this.diff,
+      {this.kind = 1, this.lane = false, this.legal = true, this.name});
 }
+
+const _laneTags = {'lane', 'track', 'buffered_lane', 'opposite_lane', 'opposite_track'};
 
 const _noBikeHw = {'steps', 'motorway', 'motorway_link', 'trunk', 'trunk_link'};
 const _skipHw = {'construction', 'proposed', 'raceway', 'bus_guideway', 'corridor', 'elevator', 'platform', 'abandoned'};
@@ -73,13 +81,27 @@ class Graph {
       final unpaved = surf != null ? !_paved.contains(surf) : (hw == 'path' || hw == 'track');
       final diff = mtb >= 1 || (hw == 'path' && unpaved) ? 2 : (unpaved ? 1 : 0);
       final limit = _limit(t['maxspeed']) ?? (carMph ?? 0) * mph;
+      final bikeOk = t['bicycle'] == 'designated' || t['bicycle'] == 'yes';
+      final kind = switch (hw) {
+        'cycleway' || 'path' || 'bridleway' => 0,
+        'footway' || 'pedestrian' => bikeOk ? 0 : 4,
+        'residential' || 'living_street' || 'service' || 'track' || 'road' => 1,
+        'tertiary' || 'unclassified' => 2,
+        _ => 3,
+      };
+      final cw = [t['cycleway'], t['cycleway:both'], t['cycleway:left'], t['cycleway:right']];
+      final lane = cw.any(_laneTags.contains);
+      final ow = t['junction'] == 'roundabout' ? 'yes' : '${t['oneway'] ?? ''}';
+      final both = t['oneway:bicycle'] == 'no' || cw.any((c) => '$c'.startsWith('opposite'));
+      final fwdOk = ow != '-1' || both, backOk = !{'yes', 'true', '1'}.contains(ow) || both;
+      final name = t['name'] as String?;
       final nodes = (w['nodes'] as List).cast<int>().where(lat.containsKey).toList();
       for (var i = 0; i + 1 < nodes.length; i++) {
         final a = nodes[i], b = nodes[i + 1];
         final len = dist(lat[a]!, lon[a]!, lat[b]!, lon[b]!);
         // Cars ignore one-ways, so every edge goes both ways.
-        (adj[a] ??= []).add(Edge(b, len, bike, car, limit * 1.5, diff));
-        (adj[b] ??= []).add(Edge(a, len, bike, car, limit * 1.5, diff));
+        (adj[a] ??= []).add(Edge(b, len, bike, car, limit * 1.5, diff, kind: kind, lane: lane, legal: fwdOk, name: name));
+        (adj[b] ??= []).add(Edge(a, len, bike, car, limit * 1.5, diff, kind: kind, lane: lane, legal: backOk, name: name));
       }
     }
   }
